@@ -51,7 +51,7 @@
     <div class="guide-box">
       <b>📋 Instructions for Cadets:</b>
       <ul>
-        <li>Keep your <b>face clear, centered, and unobstructed</b> (remove masks/caps/sunglasses if possible) in good natural or room lighting.</li>
+        <li>Keep your <b>face clear, centered, and unobstructed</b> (no bright light behind your head) in even room or natural lighting.</li>
         <li>When you tap the button below, <b>blink your eyes once naturally</b> while looking straight at the camera.</li>
         <li>Keep <b>Location (GPS)</b> turned ON and wait a moment for verification.</li>
       </ul>
@@ -104,7 +104,9 @@
         ]);
 
         const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
-        document.getElementById('video').srcObject = stream;
+        const videoEl = document.getElementById('video');
+        videoEl.srcObject = stream;
+        await videoEl.play();
 
         const btn = document.getElementById('actionBtn');
         const badge = document.getElementById('modeBadge');
@@ -133,7 +135,6 @@
       });
     }
 
-    // Eye Aspect Ratio (EAR) using 6 landmark points per eye
     function dist2D(p1, p2) {
       return Math.hypot(p1.x - p2.x, p1.y - p2.y);
     }
@@ -146,20 +147,20 @@
       return (v1 + v2) / (2.0 * h);
     }
 
-    // Captures live frames over ~2.2s, requires an eye blink (open -> closed -> open),
-    // and averages up to 3 clear open-eye descriptors for higher accuracy.
+    // Mobile-tuned capture: inputSize 224, scoreThreshold 0.35, adaptive blink dip detection,
+    // and 3-frame averaging for higher accuracy in indoor lighting.
     async function captureBlinkAndAverageDescriptor(video, statusEl) {
-      const detectorOpts = new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.45 });
+      const detectorOpts = new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.35 });
       const openDescriptors = [];
+      let maxEarSeen = 0;
+      let minEarSeen = 1;
       let sawOpenEye = false;
       let sawClosedEye = false;
       let blinkCompleted = false;
       let faceSeenCount = 0;
 
-      const maxAttempts = 18; // ~2.2 seconds
+      const maxAttempts = 25;
       for (let i = 0; i < maxAttempts; i++) {
-        statusEl.innerText = `👁️ Blink your eyes once & keep face clear (${i + 1}/${maxAttempts})...`;
-
         const det = await faceapi
           .detectSingleFace(video, detectorOpts)
           .withFaceLandmarks()
@@ -171,7 +172,12 @@
           const rightEye = det.landmarks.getRightEye();
           const ear = (calcEyeAspectRatio(leftEye) + calcEyeAspectRatio(rightEye)) / 2;
 
-          if (ear > 0.23) {
+          if (ear > maxEarSeen) maxEarSeen = ear;
+          if (ear < minEarSeen) minEarSeen = ear;
+
+          statusEl.innerText = `👁️ Blink your eyes once (${i + 1}/${maxAttempts}) • EAR: ${ear.toFixed(2)}`;
+
+          if (ear > 0.21) {
             sawOpenEye = true;
             if (sawClosedEye) {
               blinkCompleted = true;
@@ -179,22 +185,24 @@
             if (openDescriptors.length < 3) {
               openDescriptors.push(Array.from(det.descriptor));
             }
-          } else if (ear < 0.19 && sawOpenEye) {
+          } else if ((ear < 0.20 || (maxEarSeen - ear) > 0.045) && sawOpenEye) {
             sawClosedEye = true;
           }
+        } else {
+          statusEl.innerText = `🔍 Looking for face (${i + 1}/${maxAttempts})... Keep face centered & well-lit.`;
         }
 
         if (blinkCompleted && openDescriptors.length >= 2) {
           break;
         }
-        await new Promise((r) => setTimeout(r, 120));
+        await new Promise((r) => setTimeout(r, 110));
       }
 
       if (faceSeenCount === 0) {
-        throw new Error('Face not clear. Keep your face centered in good lighting and try again.');
+        throw new Error('Face not detected. Move away from bright backlighting and keep face centered.');
       }
       if (!blinkCompleted) {
-        throw new Error('No eye blink detected. Look at the camera, open eyes clearly, and blink once.');
+        throw new Error(`No blink detected (EAR range ${minEarSeen.toFixed(2)}–${maxEarSeen.toFixed(2)}). Keep eyes open, blink once clearly, and hold steady.`);
       }
       if (openDescriptors.length === 0) {
         throw new Error('Keep your eyes open after blinking so your face can be captured clearly.');

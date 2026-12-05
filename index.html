@@ -11,6 +11,8 @@
     .card { background: #1e293b; border-radius: 14px; padding: 16px; margin-bottom: 14px; border: 1px solid #334155; }
     h2 { margin: 0 0 8px; font-size: 18px; color: #38bdf8; }
     .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #0284c7; }
+    .guide-box { background: #0f172a; border-left: 4px solid #38bdf8; border-radius: 8px; padding: 10px 12px; margin-top: 10px; font-size: 13px; line-height: 1.45; }
+    .guide-box ul { margin: 4px 0 0; padding-left: 18px; }
     video { width: 100%; border-radius: 12px; background: #000; transform: scaleX(-1); margin-top: 10px; }
     button { width: 100%; padding: 14px; border: none; border-radius: 10px; font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 10px; }
     .btn-primary { background: #22c55e; color: #052e16; }
@@ -45,13 +47,23 @@
 
   <div class="card">
     <span id="modeBadge" class="badge">Loading AI Models...</span>
+
+    <div class="guide-box">
+      <b>📋 Instructions for Cadets:</b>
+      <ul>
+        <li>Keep your <b>face clear, centered, and unobstructed</b> (remove masks/caps/sunglasses if possible) in good natural or room lighting.</li>
+        <li>When you tap the button below, <b>blink your eyes once naturally</b> while looking straight at the camera.</li>
+        <li>Keep <b>Location (GPS)</b> turned ON and wait a moment for verification.</li>
+      </ul>
+    </div>
+
     <video id="video" autoplay muted playsinline></video>
-    <div id="liveStatus" class="status">Allow Camera & Location permissions when prompted.</div>
+    <div id="liveStatus" class="status">Allow Camera &amp; Location permissions when prompted.</div>
     <button id="actionBtn" class="btn-primary" disabled onclick="handleScan()">Initializing...</button>
   </div>
 
   <script>
-    const WORKER_URL = 'https://gbu-ncc37-bn-bot.chhotu7352kumar.workers.dev'; // Configured in Step 2
+    const WORKER_URL = 'https://gbu-ncc37-bn-bot.chhotu7352kumar.workers.dev';
     const MODEL_URL = 'https://justadudewhohacks.github.io/face-api.js/models';
     const tg = window.Telegram.WebApp;
     tg.ready();
@@ -61,13 +73,6 @@
 
     async function init() {
       try {
-        if (WORKER_URL.includes('YOUR_WORKER_URL')) {
-          document.getElementById('modeBadge').innerText = 'Step 1 Ready';
-          document.getElementById('cadetInfo').innerText = 'GitHub Pages hosted. Backend endpoint connects in Step 2.';
-          document.getElementById('actionBtn').innerText = 'Waiting for Step 2 Backend';
-          return;
-        }
-
         const res = await fetch(`${WORKER_URL}/api/session`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -106,11 +111,11 @@
         if (!sessionState.hasFaceRegistered) {
           badge.innerText = 'One-Time Face Registration';
           btn.className = 'btn-enroll';
-          btn.innerText = '📸 Register My Face (One-Time)';
+          btn.innerText = '📸 Register My Face (Blink Once)';
           btn.disabled = !sessionState.enrollOpen;
         } else {
-          badge.innerText = 'Live Face + GPS Check-In';
-          btn.innerText = '✅ Verify Face & Mark Present';
+          badge.innerText = 'Live Blink + Face + GPS Check-In';
+          btn.innerText = '👁️ Blink & Mark Present';
           btn.disabled = !w.isOpen;
         }
       } catch (e) {
@@ -126,6 +131,80 @@
           { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
         );
       });
+    }
+
+    // Eye Aspect Ratio (EAR) using 6 landmark points per eye
+    function dist2D(p1, p2) {
+      return Math.hypot(p1.x - p2.x, p1.y - p2.y);
+    }
+
+    function calcEyeAspectRatio(eyePts) {
+      if (!eyePts || eyePts.length < 6) return 0.35;
+      const v1 = dist2D(eyePts[1], eyePts[5]);
+      const v2 = dist2D(eyePts[2], eyePts[4]);
+      const h = dist2D(eyePts[0], eyePts[3]) || 1e-5;
+      return (v1 + v2) / (2.0 * h);
+    }
+
+    // Captures live frames over ~2.2s, requires an eye blink (open -> closed -> open),
+    // and averages up to 3 clear open-eye descriptors for higher accuracy.
+    async function captureBlinkAndAverageDescriptor(video, statusEl) {
+      const detectorOpts = new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.45 });
+      const openDescriptors = [];
+      let sawOpenEye = false;
+      let sawClosedEye = false;
+      let blinkCompleted = false;
+      let faceSeenCount = 0;
+
+      const maxAttempts = 18; // ~2.2 seconds
+      for (let i = 0; i < maxAttempts; i++) {
+        statusEl.innerText = `👁️ Blink your eyes once & keep face clear (${i + 1}/${maxAttempts})...`;
+
+        const det = await faceapi
+          .detectSingleFace(video, detectorOpts)
+          .withFaceLandmarks()
+          .withFaceDescriptor();
+
+        if (det && det.landmarks && det.descriptor) {
+          faceSeenCount++;
+          const leftEye = det.landmarks.getLeftEye();
+          const rightEye = det.landmarks.getRightEye();
+          const ear = (calcEyeAspectRatio(leftEye) + calcEyeAspectRatio(rightEye)) / 2;
+
+          if (ear > 0.23) {
+            sawOpenEye = true;
+            if (sawClosedEye) {
+              blinkCompleted = true;
+            }
+            if (openDescriptors.length < 3) {
+              openDescriptors.push(Array.from(det.descriptor));
+            }
+          } else if (ear < 0.19 && sawOpenEye) {
+            sawClosedEye = true;
+          }
+        }
+
+        if (blinkCompleted && openDescriptors.length >= 2) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+
+      if (faceSeenCount === 0) {
+        throw new Error('Face not clear. Keep your face centered in good lighting and try again.');
+      }
+      if (!blinkCompleted) {
+        throw new Error('No eye blink detected. Look at the camera, open eyes clearly, and blink once.');
+      }
+      if (openDescriptors.length === 0) {
+        throw new Error('Keep your eyes open after blinking so your face can be captured clearly.');
+      }
+
+      const avg = new Array(128).fill(0);
+      for (const desc of openDescriptors) {
+        for (let j = 0; j < 128; j++) avg[j] += desc[j];
+      }
+      return avg.map((val) => val / openDescriptors.length);
     }
 
     async function saveAdminSession() {
@@ -159,19 +238,13 @@
       const btn = document.getElementById('actionBtn');
       const statusEl = document.getElementById('liveStatus');
       btn.disabled = true;
-      statusEl.innerText = '⏳ Verifying face & GPS...';
 
       try {
         const video = document.getElementById('video');
-        const det = await faceapi
-          .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.6 }))
-          .withFaceLandmarks()
-          .withFaceDescriptor();
-
-        if (!det) throw new Error('Face not clear. Face the camera directly in good lighting.');
-        const descriptor = Array.from(det.descriptor);
+        const descriptor = await captureBlinkAndAverageDescriptor(video, statusEl);
 
         if (!sessionState.hasFaceRegistered) {
+          statusEl.innerText = '⏳ Saving your registered face...';
           const res = await fetch(`${WORKER_URL}/api/enroll-face`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -184,6 +257,7 @@
           return;
         }
 
+        statusEl.innerText = '⏳ Checking GPS & verifying face...';
         const gps = await getGPS();
         const res = await fetch(`${WORKER_URL}/api/mark-attendance`, {
           method: 'POST',

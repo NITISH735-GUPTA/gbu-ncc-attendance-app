@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>GBU NCC 37 Bn – Face & GPS Attendance</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 16px; }
+    .card { background: #1e293b; border-radius: 14px; padding: 16px; margin-bottom: 14px; border: 1px solid #334155; }
+    h2 { margin: 0 0 8px; font-size: 18px; color: #38bdf8; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #0284c7; }
+    video { width: 100%; border-radius: 12px; background: #000; transform: scaleX(-1); margin-top: 10px; }
+    button { width: 100%; padding: 14px; border: none; border-radius: 10px; font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 10px; }
+    .btn-primary { background: #22c55e; color: #052e16; }
+    .btn-enroll { background: #f59e0b; color: #451a03; }
+    .btn-admin { background: #38bdf8; color: #082f49; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    input, select { width: 100%; box-sizing: border-box; padding: 10px; margin: 6px 0; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #fff; }
+    .status { font-size: 14px; line-height: 1.5; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>🎖️ GBU NCC 37 Bn Attendance</h2>
+    <div id="cadetInfo" class="status">Verifying Telegram session...</div>
+    <div id="windowInfo" class="status" style="margin-top:10px;"></div>
+  </div>
+
+  <!-- Admin Dynamic Schedule, Venue Preset & Rare-Pin Control -->
+  <div id="adminPanel" class="card" style="display:none;">
+    <h2>⚙️ Admin: Class Date, Time & Venue</h2>
+    <input id="admDate" placeholder="Date (DD/MM/YY) e.g. 06/12/26" />
+    <input id="admStart" placeholder="Start Time (24h HH:MM) e.g. 12:15" />
+    <input id="admEnd" placeholder="End Time (24h HH:MM) e.g. 12:30" />
+    <select id="admVenue">
+      <option value="ict">ICT New Building (Default Indoor Geofence)</option>
+      <option value="hockey">GBU Hockey / Parade Ground</option>
+      <option value="custom">Rare / Custom Location (Uses My Current GPS)</option>
+    </select>
+    <input id="admRadius" type="number" value="280" placeholder="Radius in meters (e.g. 280 for ICT, 150 for Hockey)" />
+    <button class="btn-admin" onclick="saveAdminSession()">✅ Save & Open Attendance Window</button>
+  </div>
+
+  <div class="card">
+    <span id="modeBadge" class="badge">Loading AI Models...</span>
+    <video id="video" autoplay muted playsinline></video>
+    <div id="liveStatus" class="status">Allow Camera & Location permissions when prompted.</div>
+    <button id="actionBtn" class="btn-primary" disabled onclick="handleScan()">Initializing...</button>
+  </div>
+
+  <script>
+    const WORKER_URL = 'https://YOUR_WORKER_URL'; // Configured in Step 2
+    const MODEL_URL = 'https://justadudewhohacks.github.io/face-api.js/models';
+    const tg = window.Telegram.WebApp;
+    tg.ready();
+    tg.expand();
+
+    let sessionState = null;
+
+    async function init() {
+      try {
+        if (WORKER_URL.includes('YOUR_WORKER_URL')) {
+          document.getElementById('modeBadge').innerText = 'Step 1 Ready';
+          document.getElementById('cadetInfo').innerText = 'GitHub Pages hosted. Backend endpoint connects in Step 2.';
+          document.getElementById('actionBtn').innerText = 'Waiting for Step 2 Backend';
+          return;
+        }
+
+        const res = await fetch(`${WORKER_URL}/api/session`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ initData: tg.initData })
+        });
+        sessionState = await res.json();
+        if (!sessionState.ok) {
+          document.getElementById('cadetInfo').innerText = '⛔ ' + (sessionState.error || 'Verify phone in bot first.');
+          return;
+        }
+
+        const c = sessionState.cadet;
+        document.getElementById('cadetInfo').innerHTML =
+          `<b>${c.name}</b> (<code>${c.enrollmentId}</code>) • ${c.batchLabel}`;
+
+        if (sessionState.isAdmin) {
+          document.getElementById('adminPanel').style.display = 'block';
+        }
+
+        const w = sessionState.window || {};
+        document.getElementById('windowInfo').innerHTML = w.isOpen
+          ? `📅 <b>${w.date}</b> | ⏰ <b>${w.start}–${w.end} IST</b><br>📍 Venue: <b>${w.venueLabel || 'ICT New Building'}</b>`
+          : `🔒 <b>Self-attendance window is currently closed.</b>`;
+
+        await Promise.all([
+          faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+          faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+          faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+        ]);
+
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+        document.getElementById('video').srcObject = stream;
+
+        const btn = document.getElementById('actionBtn');
+        const badge = document.getElementById('modeBadge');
+        if (!sessionState.hasFaceRegistered) {
+          badge.innerText = 'One-Time Face Registration';
+          btn.className = 'btn-enroll';
+          btn.innerText = '📸 Register My Face (One-Time)';
+          btn.disabled = !sessionState.enrollOpen;
+        } else {
+          badge.innerText = 'Live Face + GPS Check-In';
+          btn.innerText = '✅ Verify Face & Mark Present';
+          btn.disabled = !w.isOpen;
+        }
+      } catch (e) {
+        document.getElementById('liveStatus').innerText = 'Error: ' + e.message;
+      }
+    }
+
+    function getGPS() {
+      return new Promise((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy }),
+          () => reject(new Error('Enable Location (GPS) and try again.')),
+          { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+        );
+      });
+    }
+
+    async function saveAdminSession() {
+      try {
+        const venueKey = document.getElementById('admVenue').value;
+        const gps = venueKey === 'custom' ? await getGPS() : null;
+        const payload = {
+          initData: tg.initData,
+          date: document.getElementById('admDate').value.trim(),
+          start: document.getElementById('admStart').value.trim(),
+          end: document.getElementById('admEnd').value.trim(),
+          venueKey,
+          radiusMeters: Number(document.getElementById('admRadius').value) || 280,
+          gps,
+          isOpen: true
+        };
+        const res = await fetch(`${WORKER_URL}/api/admin-window`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        tg.showAlert(data.ok ? '✅ Attendance window saved!' : '❌ ' + data.error);
+        if (data.ok) location.reload();
+      } catch (e) {
+        tg.showAlert(e.message);
+      }
+    }
+
+    async function handleScan() {
+      const btn = document.getElementById('actionBtn');
+      const statusEl = document.getElementById('liveStatus');
+      btn.disabled = true;
+      statusEl.innerText = '⏳ Verifying face & GPS...';
+
+      try {
+        const video = document.getElementById('video');
+        const det = await faceapi
+          .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.6 }))
+          .withFaceLandmarks()
+          .withFaceDescriptor();
+
+        if (!det) throw new Error('Face not clear. Face the camera directly in good lighting.');
+        const descriptor = Array.from(det.descriptor);
+
+        if (!sessionState.hasFaceRegistered) {
+          const res = await fetch(`${WORKER_URL}/api/enroll-face`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ initData: tg.initData, descriptor })
+          });
+          const data = await res.json();
+          if (!data.ok) throw new Error(data.error);
+          statusEl.innerText = '✅ Face registered and locked!';
+          setTimeout(() => location.reload(), 1200);
+          return;
+        }
+
+        const gps = await getGPS();
+        const res = await fetch(`${WORKER_URL}/api/mark-attendance`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ initData: tg.initData, descriptor, gps })
+        });
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error);
+
+        statusEl.innerHTML = `🎉 <b>Marked Present!</b><br>Distance: ${data.distanceMeters}m • Match: ${data.matchScore}%`;
+      } catch (e) {
+        statusEl.innerText = '❌ ' + e.message;
+        btn.disabled = false;
+      }
+    }
+
+    init();
+  </script>
+</body>
+</html>
